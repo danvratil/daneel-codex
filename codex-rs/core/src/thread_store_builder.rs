@@ -6,6 +6,7 @@ use crate::config::ThreadStoreConfig;
 use codex_features::Feature;
 use codex_protocol::ThreadId;
 use codex_rollout::state_db::StateDbHandle;
+use codex_thread_store::DaneelThreadStore;
 use codex_thread_store::InMemoryThreadStore;
 use codex_thread_store::LocalThreadStore;
 use codex_thread_store::LocalThreadStoreConfig;
@@ -106,6 +107,10 @@ impl<'config> ThreadStoreBuilder<'config> {
             ThreadStoreConfig::InMemory { id } => {
                 Arc::new(InMemoryThreadStore::for_id(id).with_state_db(state_db))
             }
+            ThreadStoreConfig::Daneel {
+                endpoint,
+                token_file,
+            } => Arc::new(DaneelThreadStore::new(endpoint.clone(), token_file.clone())),
         }
     }
 }

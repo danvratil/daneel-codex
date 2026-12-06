@@ -4,6 +4,7 @@
 //! Implementations are responsible for resolving that id to local rollout files, RPC requests, or
 //! any other backing store.
 
+mod daneel;
 mod error;
 mod in_memory;
 mod live_thread;
@@ -30,6 +31,7 @@ pub use codex_state::ThreadAttachmentArchiveFilter;
 pub use codex_state::ThreadAttachmentOwner;
 pub use codex_state::ThreadAttachmentOwnerPage;
 pub use codex_state::ThreadAttachmentPage;
+pub use daneel::DaneelThreadStore;
 pub use error::ThreadStoreError;
 pub use error::ThreadStoreResult;
 pub use in_memory::InMemoryThreadStore;

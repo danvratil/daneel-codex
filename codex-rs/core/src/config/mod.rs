@@ -642,6 +642,11 @@ pub enum ThreadStoreConfig {
     Local,
     /// In-memory thread store for test and debug configurations.
     InMemory { id: String },
+    /// Conversation state stored by the Daneel control plane.
+    Daneel {
+        endpoint: String,
+        token_file: PathBuf,
+    },
 }
 
 /// Provider resolved by the host for Guardian inference on this thread.
@@ -2795,6 +2800,13 @@ fn thread_store_config(thread_store: Option<ThreadStoreToml>) -> ThreadStoreConf
     match thread_store {
         Some(ThreadStoreToml::Local {}) => ThreadStoreConfig::Local,
         Some(ThreadStoreToml::InMemory { id }) => ThreadStoreConfig::InMemory { id },
+        Some(ThreadStoreToml::Daneel {
+            endpoint,
+            token_file,
+        }) => ThreadStoreConfig::Daneel {
+            endpoint,
+            token_file,
+        },
         None => ThreadStoreConfig::Local,
     }
 }
@@ -3549,6 +3561,25 @@ impl Config {
                 std::io::ErrorKind::InvalidInput,
                 "`experimental_thread_store_endpoint` is no longer supported; remove it from config.toml",
             ));
+        }
+
+        if let Some(ThreadStoreToml::Daneel { endpoint, token_file }) = &cfg.experimental_thread_store {
+            let url = url::Url::parse(endpoint).map_err(|error| {
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, error)
+            })?;
+            if !matches!(url.scheme(), "http" | "https")
+                || url.host_str().is_none()
+                || !url.username().is_empty()
+                || url.password().is_some()
+                || url.query().is_some()
+                || url.fragment().is_some()
+                || !token_file.is_absolute()
+            {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "Daneel thread store needs an HTTP(S) endpoint and an absolute token file path",
+                ));
+            }
         }
 
         validate_model_providers(&cfg.model_providers)

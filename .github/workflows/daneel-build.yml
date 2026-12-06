@@ -1,0 +1,121 @@
+name: Daneel Codex build
+
+on:
+  pull_request:
+  workflow_dispatch:
+  push:
+    tags:
+      - daneel-codex-*
+
+permissions:
+  contents: read
+
+env:
+  TARGET: x86_64-unknown-linux-musl
+  ARCHIVE: codex-x86_64-unknown-linux-musl.tar.gz
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+        working-directory: codex-rs
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+      # Keep build artifacts small enough for a standard hosted runner.
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+      AWS_LC_SYS_NO_JITTER_ENTROPY: "1"
+      AWS_LC_SYS_NO_JITTER_ENTROPY_x86_64_unknown_linux_musl: "1"
+
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@d124f86f28ff42855784ff3319f48ac182c248f8 # 1.99.1
+        with:
+          targets: ${{ env.TARGET }}
+
+      - name: Use a hermetic Cargo home
+        run: |
+          cargo_home="$RUNNER_TEMP/cargo-home"
+          mkdir -p "$cargo_home/bin"
+          : > "$cargo_home/config.toml"
+          echo "CARGO_HOME=$cargo_home" >> "$GITHUB_ENV"
+          echo "$cargo_home/bin" >> "$GITHUB_PATH"
+
+      - name: Set up Zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.14.0
+          use-cache: false
+
+      - name: Install musl build tools
+        env:
+          CODEX_MUSL_RELEASE_LINK_FLAGS: "1"
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/install-musl-build-tools.sh"
+
+      - name: Set up verified V8 artifacts
+        uses: ./.github/actions/setup-rusty-v8
+        with:
+          target: ${{ env.TARGET }}
+
+      - name: Build Codex CLI and Code Mode host
+        run: |
+          STABLE_GIT_COMMIT="$(git rev-parse HEAD)"
+          export STABLE_GIT_COMMIT
+          cargo build --locked --release --target "$TARGET" --bin codex --bin codex-code-mode-host
+
+      - name: Package and verify Codex CLI and Code Mode host
+        run: |
+          release_dir="target/$TARGET/release"
+          binaries=(codex codex-code-mode-host)
+          (cd "$release_dir" && strip --strip-debug --strip-unneeded "${binaries[@]}")
+          mkdir -p "$RUNNER_TEMP/daneel-codex"
+          tar -czf "$RUNNER_TEMP/daneel-codex/$ARCHIVE" -C "$release_dir" "${binaries[@]}"
+
+          cd "$RUNNER_TEMP/daneel-codex" || exit
+          sha256sum "$ARCHIVE" > "$ARCHIVE.sha256"
+          sha256sum --check "$ARCHIVE.sha256"
+          test "$(tar -tzf "$ARCHIVE")" = "$(printf '%s\n' "${binaries[@]}")"
+          smoke_dir="$(mktemp -d)"
+          tar -xzf "$ARCHIVE" -C "$smoke_dir"
+          "$smoke_dir/codex" --version
+          "$smoke_dir/codex" app-server --help
+          "$smoke_dir/codex-code-mode-host" --help
+          timeout 90s python3 "$GITHUB_WORKSPACE/scripts/daneel-thread-store-smoke.py" "$smoke_dir/codex"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: daneel-codex-linux-x86_64
+          path: |
+            ${{ runner.temp }}/daneel-codex/${{ env.ARCHIVE }}
+            ${{ runner.temp }}/daneel-codex/${{ env.ARCHIVE }}.sha256
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    if: github.repository == 'danvratil/daneel-codex' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/daneel-codex-')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifact
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: daneel-codex-linux-x86_64
+
+      - name: Publish tagged release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum --check "$ARCHIVE.sha256"
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$GITHUB_REF_NAME" --notes "Patched Codex CLI for the Daneel workspace VM ($TARGET)." \
+            --latest=false "$ARCHIVE" "$ARCHIVE.sha256"

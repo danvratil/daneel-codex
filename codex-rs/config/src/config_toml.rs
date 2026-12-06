@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::num::NonZeroU64;
 use std::num::NonZeroUsize;
 use std::path::Path;
+use std::path::PathBuf;
 
 use crate::HooksToml;
 use crate::browser_use::BrowserUseConfigToml;
@@ -595,6 +596,11 @@ pub enum ThreadStoreToml {
     #[schemars(skip)]
     InMemory {
         id: String,
+    },
+    #[schemars(skip)]
+    Daneel {
+        endpoint: String,
+        token_file: PathBuf,
     },
 }
 

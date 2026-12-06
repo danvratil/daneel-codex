@@ -618,46 +618,12 @@ impl InMemoryThreadStore {
     async fn create_thread(&self, params: CreateThreadParams) -> ThreadStoreResult<()> {
         let mut state = self.state.lock().await;
         state.calls.create_thread += 1;
-        let session_meta = SessionMeta {
-            attached_thread: params.attached_thread,
-            session_id: params.session_id,
-            id: params.thread_id,
-            forked_from_id: params.forked_from_id,
-            parent_thread_id: params.parent_thread_id,
-            cwd: params.metadata.cwd.clone().unwrap_or_default(),
-            runtime_workspace_roots: params
-                .runtime_workspace_roots
-                .as_ref()
-                .map(|roots| roots.iter().map(AbsolutePathBuf::to_path_buf).collect()),
-            agent_nickname: params.source.get_nickname(),
-            agent_role: params.source.get_agent_role(),
-            agent_path: params.source.get_agent_path().map(Into::into),
-            originator: params.originator.clone(),
-            creator_user_id: params.creator_user_id.clone(),
-            creator_account_id: params.creator_account_id.clone(),
-            source: params.source.clone(),
-            thread_source: params.thread_source.clone(),
-            model_provider: Some(params.metadata.model_provider.clone()),
-            base_instructions: Some(params.base_instructions.clone()),
-            dynamic_tools: (!params.dynamic_tools.is_empty()).then(|| params.dynamic_tools.clone()),
-            selected_capability_roots: params.selected_capability_roots.clone(),
-            memory_mode: matches!(params.metadata.memory_mode, ThreadMemoryMode::Disabled)
-                .then_some("disabled".to_string()),
-            history_mode: params.history_mode,
-            history_base: params.history_base,
-            subagent_history_start_ordinal: params.subagent_history_start_ordinal,
-            multi_agent_version: params.multi_agent_version,
-            context_window: Some(SessionContextWindow::new(params.initial_window_id.clone())),
-            ..SessionMeta::default()
-        };
+        let session_meta = initial_session_meta(&params);
         state
             .histories
             .entry(params.thread_id)
             .or_default()
-            .push(RolloutItem::SessionMeta(Box::new(SessionMetaLine {
-                meta: session_meta,
-                git: None,
-            })));
+            .push(RolloutItem::SessionMeta(Box::new(session_meta)));
         state.created_threads.insert(params.thread_id, params);
         Ok(())
     }
@@ -1260,7 +1226,9 @@ fn history_mode_from_state(
         .unwrap_or_default()
 }
 
-fn git_info_from_patch(patch: &ThreadMetadataPatch) -> Option<codex_protocol::protocol::GitInfo> {
+pub(crate) fn git_info_from_patch(
+    patch: &ThreadMetadataPatch,
+) -> Option<codex_protocol::protocol::GitInfo> {
     let git_info = patch.git_info.as_ref()?;
     let sha = git_info.sha.clone().flatten();
     let branch = git_info.branch.clone().flatten();
@@ -1273,4 +1241,43 @@ fn git_info_from_patch(patch: &ThreadMetadataPatch) -> Option<codex_protocol::pr
         branch,
         repository_url: origin_url,
     })
+}
+
+pub(crate) fn initial_session_meta(params: &CreateThreadParams) -> SessionMetaLine {
+    let session_meta = SessionMeta {
+        attached_thread: params.attached_thread,
+        session_id: params.session_id,
+        id: params.thread_id,
+        forked_from_id: params.forked_from_id,
+        parent_thread_id: params.parent_thread_id,
+        cwd: params.metadata.cwd.clone().unwrap_or_default(),
+        runtime_workspace_roots: params
+            .runtime_workspace_roots
+            .as_ref()
+            .map(|roots| roots.iter().map(AbsolutePathBuf::to_path_buf).collect()),
+        agent_nickname: params.source.get_nickname(),
+        agent_role: params.source.get_agent_role(),
+        agent_path: params.source.get_agent_path().map(Into::into),
+        originator: params.originator.clone(),
+        creator_user_id: params.creator_user_id.clone(),
+        creator_account_id: params.creator_account_id.clone(),
+        source: params.source.clone(),
+        thread_source: params.thread_source.clone(),
+        model_provider: Some(params.metadata.model_provider.clone()),
+        base_instructions: Some(params.base_instructions.clone()),
+        dynamic_tools: (!params.dynamic_tools.is_empty()).then(|| params.dynamic_tools.clone()),
+        selected_capability_roots: params.selected_capability_roots.clone(),
+        memory_mode: matches!(params.metadata.memory_mode, ThreadMemoryMode::Disabled)
+            .then_some("disabled".to_string()),
+        history_mode: params.history_mode,
+        history_base: params.history_base,
+        subagent_history_start_ordinal: params.subagent_history_start_ordinal,
+        multi_agent_version: params.multi_agent_version,
+        context_window: Some(SessionContextWindow::new(params.initial_window_id.clone())),
+        ..SessionMeta::default()
+    };
+    SessionMetaLine {
+        meta: session_meta,
+        git: None,
+    }
 }
