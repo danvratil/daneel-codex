@@ -12,6 +12,7 @@ use chrono::Utc;
 use codex_protocol::ThreadId;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::protocol::AskForApproval;
+use codex_protocol::protocol::ThreadHistoryMode;
 use codex_rollout::RolloutItem;
 use serde::Deserialize;
 use serde::Serialize;
@@ -188,13 +189,15 @@ pub struct DaneelThreadStore {
 
 struct Writer {
     revision: u64,
+    history_mode: ThreadHistoryMode,
     fault: Option<ThreadStoreError>,
 }
 
 impl Writer {
-    fn new(revision: u64) -> Self {
+    fn new(revision: u64, history_mode: ThreadHistoryMode) -> Self {
         Self {
             revision,
+            history_mode,
             fault: None,
         }
     }
@@ -361,8 +364,9 @@ impl ThreadStore for DaneelThreadStore {
             reject_paginated_history_mode(params.history_mode)?;
             let id = params.thread_id;
             let mut writers = self.writers.lock().await;
+            let history_mode = params.history_mode;
             let revision = self.save(None, &Record::new(params)).await?;
-            writers.insert(id, Writer::new(revision));
+            writers.insert(id, Writer::new(revision, history_mode));
             Ok(())
         })
     }
@@ -400,7 +404,7 @@ impl ThreadStore for DaneelThreadStore {
                 row.data.metadata.cwd = params.metadata.cwd;
             }
             let revision = self.save(Some(row.revision), &row.data).await?;
-            writers.insert(id, Writer::new(revision));
+            writers.insert(id, Writer::new(revision, row.data.created.history_mode));
             Ok(Arc::new(row.data.items))
         })
     }
@@ -410,15 +414,15 @@ impl ThreadStore for DaneelThreadStore {
             let id = params.thread_id;
             let mut writers = self.writers.lock().await;
             let writer = writers.get_mut(&id).ok_or_else(|| writer_conflict(id))?;
+            // Codex awaits each append before publishing the event to the client.
+            // Filter transient deltas before fetching the entire remote thread.
+            let mut items =
+                codex_rollout::into_persisted_rollout_items(params.items, writer.history_mode);
+            if items.is_empty() {
+                return writer.check();
+            }
             let result = async {
                 let mut row = self.read_owned(writer, id).await?;
-                let mut items = codex_rollout::into_persisted_rollout_items(
-                    params.items,
-                    row.data.created.history_mode,
-                );
-                if items.is_empty() {
-                    return Ok(writer.revision);
-                }
                 if items
                     .iter()
                     .any(|item| matches!(item, RolloutItem::Compacted(_)))
@@ -700,5 +704,61 @@ fn unsupported(operation: &'static str) -> ThreadStoreError {
 fn internal(message: impl Into<String>) -> ThreadStoreError {
     ThreadStoreError::Internal {
         message: message.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use codex_protocol::protocol::AgentMessageContentDeltaEvent;
+    use codex_protocol::protocol::AgentMessageEvent;
+    use codex_protocol::protocol::EventMsg;
+
+    #[tokio::test]
+    async fn streaming_deltas_need_no_store_access_but_durable_messages_still_do() {
+        // No token file exists. Any attempt to read or write remote history must fail.
+        let dir = tempfile::tempdir().unwrap();
+        let store = DaneelThreadStore::new(String::new(), dir.path().join("missing-token"));
+        let thread_id = ThreadId::new();
+        let delta = RolloutItem::EventMsg {
+            event: EventMsg::AgentMessageContentDelta(AgentMessageContentDeltaEvent {
+                thread_id: thread_id.to_string(),
+                turn_id: "turn".into(),
+                item_id: "item".into(),
+                delta: "hello".into(),
+            }),
+            metadata: None,
+        };
+        let append = |items| store.append_items(AppendThreadItemsParams { thread_id, items });
+        assert!(matches!(
+            append(vec![delta.clone()]).await,
+            Err(ThreadStoreError::Conflict { .. })
+        ));
+        store
+            .writers
+            .lock()
+            .await
+            .insert(thread_id, Writer::new(1, ThreadHistoryMode::Legacy));
+        append(vec![delta.clone()]).await.unwrap();
+
+        let completed = RolloutItem::EventMsg {
+            event: EventMsg::AgentMessage(AgentMessageEvent {
+                message: "hello".into(),
+                moderation: None,
+                phase: None,
+                memory_citation: None,
+                delivery: None,
+                questions: None,
+            }),
+            metadata: None,
+        };
+        let error = append(vec![delta.clone(), completed]).await.unwrap_err();
+        assert!(matches!(error, ThreadStoreError::Internal { .. }));
+        // A transient append must still surface an earlier writer failure.
+        std::fs::write(dir.path().join("missing-token"), "test-only").unwrap();
+        assert_eq!(
+            append(vec![delta]).await.unwrap_err().to_string(),
+            error.to_string()
+        );
     }
 }
